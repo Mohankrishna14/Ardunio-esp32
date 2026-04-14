@@ -1,0 +1,141 @@
+# =============================================================================
+# Issue auto-label — final sketch
+# =============================================================================
+# When an issue is opened or edited:
+#   1. Template: Issue report → Status: Awaiting triage
+#   2. Template: Feature request → Type: Feature request
+#   3. keywordLabelPairs: multi-word keywords = substring match; single-token = whole-word
+#      (so BLE does not match inside "problem"/"table"/"cable")
+#   4. Area labels → assignees: BLE→lucasssvaz, Matter/OpenThread→SuGlider, USB/WiFi→me-no-dev, Zigbee→P-R-O-C-H-Y
+#
+# Full label list: .github/ISSUE_TEMPLATE/LABELS.md
+# =============================================================================
+
+name: Issue auto-label
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  label-issue:
+    name: Apply labels from template
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply labels based on template and form fields
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = issue.body || '';
+            const title = issue.title || '';
+            const existingLabels = (issue.labels || []).map(l => l.name);
+            const labelsToAdd = new Set();
+
+            // keywordLabelPairs: see keywordMatches() for single-token vs phrase matching.
+            const keywordLabelPairs = [
+              { keyword: 'component', label: 'Area: Arduino as ESP-IDF component' },
+              { keyword: 'BLE', label: 'Area: BLE' },
+              { keyword: 'Bluetooth', label: 'Area: BLE' },
+              { keyword: 'BT classic', label: 'Area: BT classic' },
+              { keyword: 'BT', label: 'Area: BT classic' },
+              { keyword: 'ESP-IDF', label: 'Area: ESP-IDF related' },
+              { keyword: 'IDF', label: 'Area: ESP-IDF related' },
+              { keyword: 'Lib Builder', label: 'Area: Lib Builder' },
+              { keyword: 'Library Builder', label: 'Area: Lib Builder' },
+              { keyword: 'Libraries', label: 'Area: Libraries' },
+              { keyword: 'Matter', label: 'Area: Matter' },
+              { keyword: 'OpenThread', label: 'Area: OpenThread' },
+              { keyword: 'OT', label: 'Area: OpenThread' },
+              { keyword: 'Performance', label: 'Area: Performance' },
+              { keyword: 'Peripheral', label: 'Area: Peripherals API' },
+              { keyword: 'Tools', label: 'Area: Tools & Build System' },
+              { keyword: 'UART', label: 'Area: UART' },
+              { keyword: 'USB', label: 'Area: USB' },
+              { keyword: 'WiFi', label: 'Area: WiFi' },
+              { keyword: 'Wi-Fi', label: 'Area: WiFi' },
+              { keyword: 'Zigbee', label: 'Area: Zigbee' },
+              { keyword: 'ZB', label: 'Area: Zigbee' },
+              { keyword: 'CI', label: 'Type: CI & Testing' },
+              { keyword: 'Arduino IDE', label: 'IDE: Arduino IDE' },
+              { keyword: 'Arduino PIO', label: 'IDE: Arduino PIO' },
+              { keyword: 'Chip support', label: 'Type: Chip support' }
+            ];
+            const text = title + '\n' + body;
+            const textLower = text.toLowerCase();
+            function escapeRegex(s) {
+              return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            function keywordMatches(keyword) {
+              const k = keyword.trim();
+              if (k.includes(' ')) {
+                return textLower.includes(k.toLowerCase());
+              }
+              // Single token: whole-word only (avoids "problem"/"table"/"cable" matching "BLE")
+              return new RegExp('(?:^|[^a-z0-9_])' + escapeRegex(k) + '(?:[^a-z0-9_]|$)', 'i').test(text);
+            }
+            for (const { keyword, label } of keywordLabelPairs) {
+              if (keywordMatches(keyword)) labelsToAdd.add(label);
+            }
+
+            // Detect template and form fields by parsing the issue body.
+            // GitHub issue forms render as "### Label\n\nValue"
+
+            // Issue report template: has "### Board" and "### Type" sections
+            const isIssueReport = /###\s*Board\s*\n/i.test(body) && /###\s*Type\s*\n/i.test(body);
+            // Feature request template: has "### Related area" and "### Is your feature request"
+            const isFeatureRequest = /###\s*Related area\s*\n/i.test(body) && /Is your feature request related to a problem/i.test(body);
+
+            if (isIssueReport) {
+              labelsToAdd.add('Status: Awaiting triage');
+            }
+
+            if (isFeatureRequest) {
+              labelsToAdd.add('Type: Feature request');
+            }
+
+            // Add only labels that are not already on the issue
+            const newLabels = [...labelsToAdd].filter(name => !existingLabels.includes(name));
+            if (newLabels.length === 0) {
+              core.info('No new labels to add.');
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              labels: newLabels
+            });
+            core.info('Added labels: ' + newLabels.join(', '));
+
+            // Area → assignee: when issue has one of these area labels, add the assignee(s)
+            const areaToAssignees = {
+              'Area: BLE': ['lucasssvaz'],
+              'Area: Matter': ['SuGlider'],
+              'Area: OpenThread': ['SuGlider'],
+              'Area: UART': ['SuGlider'],
+              'Area: USB': ['me-no-dev'],
+              'Area: WiFi': ['me-no-dev'],
+              'Area: Zigbee': ['P-R-O-C-H-Y']
+            };
+            const allLabels = [...new Set([...existingLabels, ...newLabels])];
+            const assigneesToAdd = new Set();
+            for (const label of allLabels) {
+              const assignees = areaToAssignees[label];
+              if (assignees) assignees.forEach(a => assigneesToAdd.add(a));
+            }
+            const existingAssignees = (issue.assignees || []).map(a => a.login);
+            const newAssignees = [...assigneesToAdd].filter(login => !existingAssignees.includes(login));
+            if (newAssignees.length > 0) {
+              await github.rest.issues.addAssignees({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                assignees: newAssignees
+              });
+              core.info('Added assignees: ' + newAssignees.join(', '));
+            }
